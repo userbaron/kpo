@@ -1,0 +1,16 @@
+$kind: http-request
+url: "{{base_url}}/orders"
+method: POST
+headers:
+  X-User-Id: "{{user_id}}"
+  Content-Type: application/json
+body:
+  type: json
+  content: '{"amount": 999999000000, "description": "Unaffordable order"}'
+scripts:
+  - type: afterResponse
+    code: |-
+      pm.test("HTTP status", function () { pm.expect([202]).to.include(pm.response.code); });
+      pm.collectionVariables.set("failed_order_id", pm.response.json().id);
+    language: text/javascript
+order: 8000

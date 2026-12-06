@@ -1,0 +1,11 @@
+$kind: http-request
+url: "{{base_url}}/orders/{{order_id}}"
+method: GET
+headers:
+  X-User-Id: "{{user_id}}"
+  Content-Type: application/json
+scripts:
+  - type: afterResponse
+    code: pm.test("HTTP status", function () { pm.expect([200]).to.include(pm.response.code); });
+    language: text/javascript
+order: 6000
