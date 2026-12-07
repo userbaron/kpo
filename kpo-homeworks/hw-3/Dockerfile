@@ -6,7 +6,6 @@ RUN cmake -S . -B build -DCMAKE_BUILD_TYPE=Release && cmake --build build --para
 
 FROM debian:bookworm-slim
 RUN apt-get update && apt-get install -y --no-install-recommends libsqlite3-0 libstdc++6 curl && rm -rf /var/lib/apt/lists/*
-COPY --from=build /app/build/orders /usr/local/bin/orders
-COPY --from=build /app/build/payments /usr/local/bin/payments
+COPY --from=build /app/build/store /app/build/analysis /app/build/gateway /usr/local/bin/
 WORKDIR /data
-CMD ["orders"]
+CMD ["gateway"]

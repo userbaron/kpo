@@ -1,26 +1,53 @@
 #include "application/AppError.hpp"
-#include "application/OrdersService.hpp"
-#include "application/PaymentsService.hpp"
+#include "application/ArtifactStore.hpp"
+#include "application/BuildLimits.hpp"
+#include "application/BuildService.hpp"
+#include "domain/BuildChecker.hpp"
 
-#include <sqlite3.h>
-
-#include <atomic>
 #include <chrono>
-#include <cstdint>
-#include <exception>
 #include <filesystem>
 #include <functional>
 #include <iostream>
-#include <limits>
-#include <memory>
+#include <random>
 #include <stdexcept>
 #include <string>
-#include <thread>
-#include <vector>
 
 using nlohmann::json;
 
 #define CHECK(expression) do { if (!(expression)) throw std::runtime_error("Check failed: " #expression); } while (false)
+
+namespace {
+
+const std::string GoodSource = "int main() { return 0; }\n";
+const std::string MissingId(32, '0');
+
+struct TemporaryDirectory {
+    TemporaryDirectory() {
+        const auto time = std::chrono::steady_clock::now().time_since_epoch().count();
+        path = std::filesystem::temp_directory_path() /
+               ("vyshbuild-tests-" + std::to_string(time) + "-" + std::to_string(std::random_device{}()));
+        std::filesystem::create_directories(path);
+    }
+
+    ~TemporaryDirectory() {
+        std::error_code error;
+        std::filesystem::remove_all(path, error);
+    }
+
+    std::string file(const std::string& name) const { return (path / name).string(); }
+    std::filesystem::path path;
+};
+
+template <typename Function>
+void expectError(const Function& function, int status = 0) {
+    try {
+        function();
+    } catch (const AppError& error) {
+        CHECK(status == 0 || error.status() == status);
+        return;
+    }
+    throw std::runtime_error("Expected a controlled application error");
+}
 
 struct Runner {
     int passed = 0;
@@ -38,362 +65,183 @@ struct Runner {
     }
 };
 
-template <typename Function>
-void expectError(int status, const Function& function) {
-    try {
-        function();
-    } catch (const AppError& error) {
-        CHECK(error.status() == status);
-        return;
-    }
-    throw std::runtime_error("Expected application error");
-}
-
-template <typename Function>
-void expectException(const Function& function) {
-    try {
-        function();
-    } catch (const std::exception&) {
-        return;
-    }
-    throw std::runtime_error("Expected exception");
-}
-
-struct TemporaryDirectory {
-    TemporaryDirectory() {
-        static std::atomic<int> next{0};
-        const auto time = std::chrono::steady_clock::now().time_since_epoch().count();
-        path = std::filesystem::temp_directory_path() /
-               ("market-tests-" + std::to_string(time) + "-" + std::to_string(next++));
-        std::filesystem::create_directory(path);
-    }
-
-    ~TemporaryDirectory() {
-        std::error_code error;
-        std::filesystem::remove_all(path, error);
-    }
-
-    std::string ordersPath() const { return (path / "orders.db").string(); }
-    std::string paymentsPath() const { return (path / "payments.db").string(); }
-
-    std::filesystem::path path;
-};
-
-struct TestSystem {
-    TemporaryDirectory files;
-    OrdersService orders{files.ordersPath()};
-    PaymentsService payments{files.paymentsPath()};
-};
-
-json paymentRequest(const std::string& orderId, std::int64_t amount,
-                    const std::string& userId = "u1", const std::string& eventId = "") {
-    return {{"event_id", eventId.empty() ? "pay:" + orderId : eventId},
-            {"type", "payment.requested"}, {"order_id", orderId},
-            {"user_id", userId}, {"amount", amount}};
-}
-
-void parallel(int count, const std::function<void(int)>& action) {
-    std::atomic<bool> start{false};
-    std::vector<std::exception_ptr> errors(count);
-    std::vector<std::thread> threads;
-    for (int i = 0; i < count; ++i) {
-        threads.emplace_back([&, i] {
-            while (!start.load()) {
-                std::this_thread::yield();
-            }
-            try {
-                action(i);
-            } catch (...) {
-                errors[i] = std::current_exception();
-            }
-        });
-    }
-    start.store(true);
-    for (std::thread& thread : threads) {
-        thread.join();
-    }
-    for (const std::exception_ptr& error : errors) {
-        if (error) {
-            std::rethrow_exception(error);
-        }
-    }
-}
-
-void executeSql(const std::string& path, const std::string& sql) {
-    sqlite3* raw = nullptr;
-    const int opened = sqlite3_open(path.c_str(), &raw);
-    const std::unique_ptr<sqlite3, decltype(&sqlite3_close)> database(raw, &sqlite3_close);
-    if (opened != SQLITE_OK) {
-        throw std::runtime_error("Cannot open test database");
-    }
-    char* message = nullptr;
-    if (sqlite3_exec(database.get(), sql.c_str(), nullptr, nullptr, &message) != SQLITE_OK) {
-        const std::string error = message == nullptr ? "SQL failed" : message;
-        sqlite3_free(message);
-        throw std::runtime_error(error);
-    }
 }
 
 int main() {
     Runner runner;
 
-    runner.test("Accounts are unique per user and balances are separate", [] {
-        TestSystem system;
-        CHECK(system.payments.createAccount("u1").at("balance") == 0);
-        CHECK(system.payments.createAccount("u2").at("balance") == 0);
-        expectError(409, [&] { (void)system.payments.createAccount("u1"); });
-        expectError(400, [&] { (void)system.payments.createAccount(""); });
-        (void)system.payments.topUp("u1", 250);
-        CHECK(system.payments.balance("u1").at("balance") == 250);
-        CHECK(system.payments.balance("u2").at("balance") == 0);
-        expectError(404, [&] { (void)system.payments.balance("missing"); });
+    runner.test("Artifact contents and submission metadata are preserved", [] {
+        TemporaryDirectory directory;
+        ArtifactStore store(directory.file("store.db"), directory.file("files"));
+        const auto artifact = store.save("student-1", "hw-1", "main.cpp", GoodSource);
+        CHECK(artifact.at("id").get<std::string>().size() == 32);
+        CHECK(artifact.at("student_id") == "student-1");
+        CHECK(artifact.at("assignment_id") == "hw-1");
+        CHECK(artifact.at("filename") == "main.cpp");
+        CHECK(artifact.at("size") == GoodSource.size());
+        CHECK(artifact.contains("created_at"));
+        CHECK(store.metadata(artifact.at("id")) == artifact);
+        CHECK(store.read(artifact.at("id")) == GoodSource);
     });
 
-    runner.test("Invalid top-ups cannot change a balance", [] {
-        TestSystem system;
-        (void)system.payments.createAccount("u1");
-        (void)system.payments.topUp("u1", 500);
-        for (const std::int64_t amount : {std::int64_t{0}, std::int64_t{-1},
-                                         std::numeric_limits<std::int64_t>::max()}) {
-            expectError(400, [&] { (void)system.payments.topUp("u1", amount); });
+    runner.test("Empty and binary artifacts can be stored without changing their bytes", [] {
+        TemporaryDirectory directory;
+        ArtifactStore store(directory.file("store.db"), directory.file("files"));
+        const auto empty = store.save("student", "hw", "empty.cpp", "");
+        CHECK(empty.at("size") == 0);
+        CHECK(store.read(empty.at("id")).empty());
+        const std::string binary("first\0second", 12);
+        const auto artifact = store.save("student", "hw", "binary.cpp", binary);
+        CHECK(store.read(artifact.at("id")) == binary);
+    });
+
+    runner.test("Invalid student and assignment identifiers are rejected", [] {
+        TemporaryDirectory directory;
+        ArtifactStore store(directory.file("store.db"), directory.file("files"));
+        for (const std::string& value : {std::string{}, std::string("bad id"), std::string("../student")}) {
+            expectError([&] { (void)store.save(value, "hw", "main.cpp", GoodSource); }, 400);
+            expectError([&] { (void)store.save("student", value, "main.cpp", GoodSource); }, 400);
         }
-        expectError(404, [&] { (void)system.payments.topUp("missing", 100); });
-        CHECK(system.payments.balance("u1").at("balance") == 500);
+        CHECK(store.save("student_1", "hw-1", "main.cpp", GoodSource).at("size") == GoodSource.size());
     });
 
-    runner.test("The balance cannot overflow its allowed maximum", [] {
-        TestSystem system;
-        (void)system.payments.createAccount("u1");
-        (void)system.payments.topUp("u1", 1'000'000'000'000);
-        expectError(400, [&] { (void)system.payments.topUp("u1", 1); });
-        CHECK(system.payments.balance("u1").at("balance") == 1'000'000'000'000);
+    runner.test("Filenames cannot introduce filesystem paths or control characters", [] {
+        TemporaryDirectory directory;
+        ArtifactStore store(directory.file("store.db"), directory.file("files"));
+        for (const std::string& name : {std::string{}, std::string("../main.cpp"),
+                                        std::string("folder\\main.cpp"), std::string("main\n.cpp")}) {
+            expectError([&] { (void)store.save("student", "hw", name, GoodSource); }, 400);
+        }
+        expectError([&] { (void)store.save("student", "hw", std::string(201, 'x'), GoodSource); }, 400);
     });
 
-    runner.test("Order creation stores NEW order and its payment request", [] {
-        TestSystem system;
-        const json order = system.orders.createOrder("u1", 300, "A notebook");
-        const std::string id = order.at("id");
-        CHECK(order.at("status") == "NEW");
-        CHECK(order.at("user_id") == "u1");
-        CHECK(order.at("description") == "A notebook");
-        CHECK(system.orders.getOrder("u1", id) == order);
-        CHECK(system.orders.listOrders("u1").size() == 1);
-        CHECK(system.orders.listOrders("u2").empty());
-        const auto messages = system.orders.pendingMessages();
-        CHECK(messages.size() == 1);
-        CHECK(messages.front().payload.at("order_id") == id);
-        CHECK(messages.front().payload.at("amount") == 300);
-        CHECK(messages.front().payload.at("type") == "payment.requested");
-        expectError(404, [&] { (void)system.orders.getOrder("u2", id); });
-        expectError(404, [&] { (void)system.orders.getOrder("u1", "missing"); });
+    runner.test("The artifact size limit is enforced before a file is accepted", [] {
+        TemporaryDirectory directory;
+        ArtifactStore store(directory.file("store.db"), directory.file("files"));
+        const std::size_t limit = MaxArtifactSize;
+        const std::string content(limit, 'x');
+        const auto artifact = store.save("student", "hw", "large.cpp", content);
+        CHECK(store.read(artifact.at("id")).size() == limit);
+        expectError([&] { (void)store.save("student", "hw", "too-large.cpp", content + "x"); });
+        CHECK(store.read(artifact.at("id")) == content);
     });
 
-    runner.test("Rejected order creation leaves neither order nor outbox entry", [] {
-        TestSystem system;
-        expectError(400, [&] { (void)system.orders.createOrder("", 100, "Item"); });
-        expectError(400, [&] { (void)system.orders.createOrder("u1", 0, "Item"); });
-        expectError(400, [&] { (void)system.orders.createOrder("u1", -1, "Item"); });
-        expectError(400, [&] {
-            (void)system.orders.createOrder("u1", std::numeric_limits<std::int64_t>::max(), "Item");
-        });
-        CHECK(system.orders.listOrders("u1").empty());
-        CHECK(system.orders.pendingMessages().empty());
-    });
-
-    runner.test("Successful payment finishes the order and debits its amount", [] {
-        TestSystem system;
-        (void)system.payments.createAccount("u1");
-        (void)system.payments.topUp("u1", 1000);
-        const json order = system.orders.createOrder("u1", 300, "Book");
-        system.payments.handleEvent(system.orders.pendingMessages().front().payload);
-        const json result = system.payments.pendingMessages().front().payload;
-        CHECK(result.at("success") == true);
-        system.orders.handleEvent(result);
-        CHECK(system.orders.getOrder("u1", order.at("id")).at("status") == "FINISHED");
-        CHECK(system.payments.balance("u1").at("balance") == 700);
-    });
-
-    runner.test("Insufficient funds cancel the order without a debit", [] {
-        TestSystem system;
-        (void)system.payments.createAccount("u1");
-        (void)system.payments.topUp("u1", 100);
-        const json order = system.orders.createOrder("u1", 300, "Book");
-        system.payments.handleEvent(system.orders.pendingMessages().front().payload);
-        const json result = system.payments.pendingMessages().front().payload;
-        CHECK(result.at("success") == false);
-        system.orders.handleEvent(result);
-        CHECK(system.orders.getOrder("u1", order.at("id")).at("status") == "CANCELLED");
-        CHECK(system.payments.balance("u1").at("balance") == 100);
-    });
-
-    runner.test("An order without an account receives a failure result", [] {
-        TestSystem system;
-        const json order = system.orders.createOrder("u1", 300, "Book");
-        system.payments.handleEvent(system.orders.pendingMessages().front().payload);
-        const json result = system.payments.pendingMessages().front().payload;
-        CHECK(result.at("success") == false);
-        system.orders.handleEvent(result);
-        CHECK(system.orders.getOrder("u1", order.at("id")).at("status") == "CANCELLED");
-    });
-
-    runner.test("Replaying the same event cannot debit twice", [] {
-        TestSystem system;
-        (void)system.payments.createAccount("u1");
-        (void)system.payments.topUp("u1", 1000);
-        const json request = paymentRequest("order-1", 300);
-        system.payments.handleEvent(request);
-        system.payments.handleEvent(request);
-        CHECK(system.payments.balance("u1").at("balance") == 700);
-        CHECK(system.payments.pendingMessages().size() == 1);
-    });
-
-    runner.test("A different event ID for an already paid order cannot debit again", [] {
-        TestSystem system;
-        (void)system.payments.createAccount("u1");
-        (void)system.payments.topUp("u1", 1000);
-        system.payments.handleEvent(paymentRequest("order-1", 300));
-        system.payments.handleEvent(paymentRequest("order-1", 300, "u1", "duplicate-event"));
-        CHECK(system.payments.balance("u1").at("balance") == 700);
-        CHECK(system.payments.pendingMessages().size() == 1);
-    });
-
-    runner.test("A failed order remains failed after a later top-up and replay", [] {
-        TestSystem system;
-        (void)system.payments.createAccount("u1");
-        system.payments.handleEvent(paymentRequest("order-1", 300));
-        (void)system.payments.topUp("u1", 1000);
-        system.payments.handleEvent(paymentRequest("order-1", 300));
-        system.payments.handleEvent(paymentRequest("order-1", 300, "u1", "another-event"));
-        CHECK(system.payments.balance("u1").at("balance") == 1000);
-        CHECK(system.payments.pendingMessages().size() == 1);
-        CHECK(system.payments.pendingMessages().front().payload.at("success") == false);
-    });
-
-    runner.test("Duplicate completion is harmless and foreign order access is rejected", [] {
-        TestSystem system;
-        (void)system.payments.createAccount("u1");
-        (void)system.payments.topUp("u1", 1000);
-        const json order = system.orders.createOrder("u1", 300, "Book");
-        system.payments.handleEvent(system.orders.pendingMessages().front().payload);
-        const json result = system.payments.pendingMessages().front().payload;
-        system.orders.handleEvent(result);
-        system.orders.handleEvent(result);
-        CHECK(system.orders.getOrder("u1", order.at("id")).at("status") == "FINISHED");
-        CHECK(system.orders.listOrders("u2").empty());
-        expectError(404, [&] { (void)system.orders.getOrder("u2", order.at("id")); });
-    });
-
-    runner.test("Order and outbox survive reopening and publication is recorded", [] {
-        TemporaryDirectory files;
-        std::string orderId;
-        std::string messageId;
+    runner.test("Artifacts survive reopening the store", [] {
+        TemporaryDirectory directory;
+        json artifact;
         {
-            OrdersService orders(files.ordersPath());
-            orderId = orders.createOrder("u1", 300, "Book").at("id");
-            messageId = orders.pendingMessages().front().id;
+            ArtifactStore store(directory.file("store.db"), directory.file("files"));
+            artifact = store.save("student", "hw", "main.cpp", GoodSource);
         }
+        ArtifactStore reopened(directory.file("store.db"), directory.file("files"));
+        CHECK(reopened.metadata(artifact.at("id")) == artifact);
+        CHECK(reopened.read(artifact.at("id")) == GoodSource);
+        expectError([&] { (void)reopened.metadata(MissingId); }, 404);
+        expectError([&] { (void)reopened.read(MissingId); }, 404);
+    });
+
+    runner.test("Ordinary C++ entry points pass the heuristic", [] {
+        BuildChecker checker;
+        for (const std::string& filename : {std::string("main.cpp"), std::string("main.cc"), std::string("main.cxx")}) {
+            const auto report = checker.check(filename, GoodSource);
+            CHECK(report.at("status") == "PASSED");
+            CHECK(report.at("success") == true);
+            CHECK(!report.at("checks").empty());
+        }
+    });
+
+    runner.test("Empty source and unsupported file types produce failed reports", [] {
+        BuildChecker checker;
+        CHECK(checker.check("empty.cpp", "").at("success") == false);
+        CHECK(checker.check("README.txt", "Project description").at("status") == "FAILED");
+        CHECK(checker.check("archive.zip", GoodSource).at("success") == false);
+    });
+
+    runner.test("A main signature inside a comment or string is not an entry point", [] {
+        BuildChecker checker;
+        const std::string source = "/* int main() { return 0; } */\n"
+                                   "const char* text = \"int main() {}\";\nint helper() { return 1; }\n";
+        CHECK(checker.check("helper.cpp", source).at("success") == false);
+    });
+
+    runner.test("Braces inside strings and comments do not break a valid main", [] {
+        BuildChecker checker;
+        const std::string source = "int main() { const char* text = \"} {\"; "
+                                   "char brace = '}'; /* } */ return 0; }\n";
+        CHECK(checker.check("main.cpp", source).at("success") == true);
+    });
+
+    runner.test("Unbalanced braces and binary contents fail the heuristic", [] {
+        BuildChecker checker;
+        CHECK(checker.check("main.cpp", "int main() { return 0; ").at("success") == false);
+        CHECK(checker.check("main.cpp", "int main() { return 0; }}").at("success") == false);
+        std::string binary = GoodSource;
+        binary.push_back('\0');
+        CHECK(checker.check("main.cpp", binary).at("success") == false);
+    });
+
+    runner.test("Analyzing an artifact creates a report with its submission metadata", [] {
+        TemporaryDirectory directory;
+        ArtifactStore store(directory.file("store.db"), directory.file("files"));
+        BuildService analysis(directory.file("analysis.db"));
+        const auto artifact = store.save("student", "hw-1", "main.cpp", GoodSource);
+        const auto report = analysis.analyze(artifact, GoodSource);
+        CHECK(report.at("id") == artifact.at("id"));
+        CHECK(report.at("artifact_id") == artifact.at("id"));
+        CHECK(report.at("student_id") == "student");
+        CHECK(report.at("assignment_id") == "hw-1");
+        CHECK(report.at("success") == true);
+        CHECK(analysis.report(report.at("id")) == report);
+    });
+
+    runner.test("Assignment summaries count passed and failed submissions separately", [] {
+        TemporaryDirectory directory;
+        ArtifactStore store(directory.file("store.db"), directory.file("files"));
+        BuildService analysis(directory.file("analysis.db"));
+        const auto good = store.save("first", "hw-1", "main.cpp", GoodSource);
+        const auto bad = store.save("second", "hw-1", "helper.cpp", "int helper() { return 1; }");
+        const auto other = store.save("third", "hw-2", "main.cpp", GoodSource);
+        (void)analysis.analyze(good, GoodSource);
+        (void)analysis.analyze(bad, store.read(bad.at("id")));
+        (void)analysis.analyze(other, GoodSource);
+        const auto report = analysis.reports("hw-1");
+        CHECK(report.at("assignment_id") == "hw-1");
+        CHECK(report.at("summary").at("total") == 2);
+        CHECK(report.at("summary").at("passed") == 1);
+        CHECK(report.at("summary").at("failed") == 1);
+        CHECK(report.at("reports").size() == 2);
+        CHECK(analysis.reports("missing").at("summary").at("total") == 0);
+    });
+
+    runner.test("Repeated analysis returns the saved report instead of overwriting it", [] {
+        TemporaryDirectory directory;
+        ArtifactStore store(directory.file("store.db"), directory.file("files"));
+        BuildService analysis(directory.file("analysis.db"));
+        const auto artifact = store.save("student", "hw", "main.cpp", GoodSource);
+        const auto first = analysis.analyze(artifact, GoodSource);
+        const std::string replacement(GoodSource.size(), 'x');
+        CHECK(analysis.analyze(artifact, replacement) == first);
+        expectError([&] { (void)analysis.analyze(artifact, GoodSource + "x"); }, 400);
+        CHECK(analysis.reports("hw").at("summary").at("total") == 1);
+    });
+
+    runner.test("Reports persist in their own database independently of the store", [] {
+        TemporaryDirectory directory;
+        json artifact;
+        json report;
         {
-            OrdersService orders(files.ordersPath());
-            CHECK(orders.getOrder("u1", orderId).at("status") == "NEW");
-            CHECK(orders.pendingMessages().size() == 1);
-            CHECK(orders.pendingMessages().front().id == messageId);
-            orders.markPublished(messageId);
+            ArtifactStore store(directory.file("store.db"), directory.file("files"));
+            BuildService analysis(directory.file("analysis.db"));
+            artifact = store.save("student", "hw", "main.cpp", GoodSource);
+            report = analysis.analyze(artifact, GoodSource);
         }
-        OrdersService reopened(files.ordersPath());
-        CHECK(reopened.pendingMessages().empty());
-        CHECK(reopened.listOrders("u1").size() == 1);
-    });
-
-    runner.test("Debit, inbox and result outbox survive reopening", [] {
-        TemporaryDirectory files;
-        const json request = paymentRequest("order-1", 300);
-        std::string resultId;
-        {
-            PaymentsService payments(files.paymentsPath());
-            (void)payments.createAccount("u1");
-            (void)payments.topUp("u1", 1000);
-            payments.handleEvent(request);
-            resultId = payments.pendingMessages().front().id;
-        }
-        {
-            PaymentsService payments(files.paymentsPath());
-            payments.handleEvent(request);
-            CHECK(payments.balance("u1").at("balance") == 700);
-            CHECK(payments.pendingMessages().size() == 1);
-            CHECK(payments.pendingMessages().front().id == resultId);
-            payments.markPublished(resultId);
-        }
-        PaymentsService reopened(files.paymentsPath());
-        CHECK(reopened.pendingMessages().empty());
-        CHECK(reopened.balance("u1").at("balance") == 700);
-    });
-
-    runner.test("Failure while storing a payment result rolls back the debit and inbox", [] {
-        TestSystem system;
-        (void)system.payments.createAccount("u1");
-        (void)system.payments.topUp("u1", 1000);
-        executeSql(system.files.paymentsPath(),
-            "CREATE TRIGGER reject_result BEFORE INSERT ON outbox "
-            "BEGIN SELECT RAISE(ABORT, 'forced outbox failure'); END;");
-        const json request = paymentRequest("order-1", 300);
-        expectException([&] { system.payments.handleEvent(request); });
-        CHECK(system.payments.balance("u1").at("balance") == 1000);
-        CHECK(system.payments.pendingMessages().empty());
-        executeSql(system.files.paymentsPath(), "DROP TRIGGER reject_result;");
-        system.payments.handleEvent(request);
-        CHECK(system.payments.balance("u1").at("balance") == 700);
-        CHECK(system.payments.pendingMessages().size() == 1);
-    });
-
-    runner.test("Concurrent top-ups through separate connections do not lose money", [] {
-        TemporaryDirectory files;
-        PaymentsService first(files.paymentsPath());
-        PaymentsService second(files.paymentsPath());
-        (void)first.createAccount("u1");
-        parallel(12, [&](int index) {
-            PaymentsService& payments = index % 2 == 0 ? first : second;
-            for (int i = 0; i < 10; ++i) {
-                (void)payments.topUp("u1", 5);
-            }
-        });
-        CHECK(first.balance("u1").at("balance") == 600);
-    });
-
-    runner.test("Concurrent payments cannot overspend one account", [] {
-        TemporaryDirectory files;
-        PaymentsService first(files.paymentsPath());
-        PaymentsService second(files.paymentsPath());
-        (void)first.createAccount("u1");
-        (void)first.topUp("u1", 1000);
-        parallel(20, [&](int index) {
-            PaymentsService& payments = index % 2 == 0 ? first : second;
-            payments.handleEvent(paymentRequest("order-" + std::to_string(index), 100));
-        });
-        CHECK(first.balance("u1").at("balance") == 0);
-        const auto results = first.pendingMessages();
-        CHECK(results.size() == 20);
-        int successful = 0;
-        for (const auto& result : results) {
-            if (result.payload.at("success").get<bool>()) {
-                ++successful;
-            }
-        }
-        CHECK(successful == 10);
-    });
-
-    runner.test("Parallel duplicates with different event IDs cause only one debit", [] {
-        TemporaryDirectory files;
-        PaymentsService first(files.paymentsPath());
-        PaymentsService second(files.paymentsPath());
-        (void)first.createAccount("u1");
-        (void)first.topUp("u1", 1000);
-        parallel(12, [&](int index) {
-            PaymentsService& payments = index % 2 == 0 ? first : second;
-            payments.handleEvent(paymentRequest("same-order", 300, "u1",
-                                                "event-" + std::to_string(index)));
-        });
-        CHECK(first.balance("u1").at("balance") == 700);
-        CHECK(first.pendingMessages().size() == 1);
+        BuildService analysis(directory.file("analysis.db"));
+        CHECK(analysis.report(report.at("id")) == report);
+        CHECK(analysis.reports("hw").at("summary").at("passed") == 1);
+        expectError([&] { (void)analysis.report(MissingId); }, 404);
+        ArtifactStore store(directory.file("store.db"), directory.file("files"));
+        CHECK(store.metadata(artifact.at("id")) == artifact);
+        CHECK(store.read(artifact.at("id")) == GoodSource);
     });
 
     std::cout << "\nRESULT: " << runner.passed << " passed, " << runner.failed << " failed\n";

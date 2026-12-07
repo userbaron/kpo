@@ -1,58 +1,91 @@
 {
   "info": {
-    "name": "VyshMarket",
+    "name": "VyshBuild",
     "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"
   },
   "variable": [
     {
       "key": "base_url",
-      "value": "http://localhost:8080"
+      "value": "http://localhost:8083"
     },
     {
-      "key": "user_id",
+      "key": "student_id",
       "value": "student-1"
     },
     {
-      "key": "order_id",
+      "key": "assignment_id",
+      "value": "hw-3"
+    },
+    {
+      "key": "submission_id",
       "value": ""
     },
     {
-      "key": "failed_order_id",
+      "key": "failed_id",
       "value": ""
     }
   ],
   "item": [
     {
-      "name": "Create account",
+      "name": "Health",
       "request": {
-        "method": "POST",
-        "header": [
-          {
-            "key": "X-User-Id",
-            "value": "{{user_id}}"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
+        "method": "GET",
+        "header": [],
         "url": {
-          "raw": "{{base_url}}/accounts",
+          "raw": "{{base_url}}/health",
           "host": [
             "{{base_url}}"
           ],
           "path": [
-            "accounts"
+            "health"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(200); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Submit valid C++",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/submissions",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "submissions"
           ]
         },
         "body": {
-          "mode": "raw",
-          "raw": "{}",
-          "options": {
-            "raw": {
-              "language": "json"
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "student_id",
+              "value": "{{student_id}}",
+              "type": "text"
+            },
+            {
+              "key": "assignment_id",
+              "value": "{{assignment_id}}",
+              "type": "text"
+            },
+            {
+              "key": "file",
+              "type": "file",
+              "src": "tests/fixtures/good.cpp"
             }
-          }
+          ]
         }
       },
       "event": [
@@ -61,80 +94,190 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.test(\"HTTP status\", function () { pm.expect([201, 409]).to.include(pm.response.code); });"
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(201); });",
+              "pm.collectionVariables.set(\"submission_id\", pm.response.json().submission_id);",
+              "pm.test(\"Build result\", function () { pm.expect(pm.response.json().report.success).to.eql(true); });"
             ]
           }
         }
       ]
     },
     {
-      "name": "Top up account",
+      "name": "Read report",
       "request": {
-        "method": "POST",
-        "header": [
-          {
-            "key": "X-User-Id",
-            "value": "{{user_id}}"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
+        "method": "GET",
+        "header": [],
         "url": {
-          "raw": "{{base_url}}/accounts/top-up",
+          "raw": "{{base_url}}/reports/{{submission_id}}",
           "host": [
             "{{base_url}}"
           ],
           "path": [
-            "accounts",
-            "top-up"
+            "reports",
+            "{{submission_id}}"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"Build result\", function () { pm.expect(pm.response.json().success).to.eql(true); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Read artifact metadata",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/artifacts/{{submission_id}}",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "artifacts",
+            "{{submission_id}}"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(200); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Download original file",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/artifacts/{{submission_id}}/file",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "artifacts",
+            "{{submission_id}}",
+            "file"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(200); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Open HTML report",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/reports/{{submission_id}}/view",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "reports",
+            "{{submission_id}}",
+            "view"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(200); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Repeat analysis without uploading",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/submissions/{{submission_id}}/analyze",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "submissions",
+            "{{submission_id}}",
+            "analyze"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(200); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Submit invalid C++",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/submissions",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "submissions"
           ]
         },
         "body": {
-          "mode": "raw",
-          "raw": "{\"amount\": 100000}",
-          "options": {
-            "raw": {
-              "language": "json"
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "student_id",
+              "value": "{{student_id}}",
+              "type": "text"
+            },
+            {
+              "key": "assignment_id",
+              "value": "{{assignment_id}}",
+              "type": "text"
+            },
+            {
+              "key": "file",
+              "type": "file",
+              "src": "tests/fixtures/bad.cpp"
             }
-          }
-        }
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "Account balance",
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "key": "X-User-Id",
-            "value": "{{user_id}}"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
-        "url": {
-          "raw": "{{base_url}}/accounts/balance",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "accounts",
-            "balance"
           ]
         }
       },
@@ -144,79 +287,75 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });"
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(201); });",
+              "pm.collectionVariables.set(\"failed_id\", pm.response.json().submission_id);",
+              "pm.test(\"Build result\", function () { pm.expect(pm.response.json().report.success).to.eql(false); });"
             ]
           }
         }
       ]
     },
     {
-      "name": "Create payable order",
+      "name": "Read failed report",
       "request": {
-        "method": "POST",
-        "header": [
-          {
-            "key": "X-User-Id",
-            "value": "{{user_id}}"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
+        "method": "GET",
+        "header": [],
         "url": {
-          "raw": "{{base_url}}/orders",
+          "raw": "{{base_url}}/reports/{{failed_id}}",
           "host": [
             "{{base_url}}"
           ],
           "path": [
-            "orders"
+            "reports",
+            "{{failed_id}}"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(200); });",
+              "pm.test(\"Build result\", function () { pm.expect(pm.response.json().success).to.eql(false); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Submit empty file",
+      "request": {
+        "method": "POST",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/submissions",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "submissions"
           ]
         },
         "body": {
-          "mode": "raw",
-          "raw": "{\"amount\": 25000, \"description\": \"Notebook\"}",
-          "options": {
-            "raw": {
-              "language": "json"
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "student_id",
+              "value": "{{student_id}}",
+              "type": "text"
+            },
+            {
+              "key": "assignment_id",
+              "value": "{{assignment_id}}",
+              "type": "text"
+            },
+            {
+              "key": "file",
+              "type": "file",
+              "src": "tests/fixtures/empty.cpp"
             }
-          }
-        }
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test(\"HTTP status\", function () { pm.expect([202]).to.include(pm.response.code); });",
-              "pm.collectionVariables.set(\"order_id\", pm.response.json().id);"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "List orders",
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "key": "X-User-Id",
-            "value": "{{user_id}}"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
-        "url": {
-          "raw": "{{base_url}}/orders",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "orders"
           ]
         }
       },
@@ -226,154 +365,45 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });"
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(201); });",
+              "pm.test(\"Build result\", function () { pm.expect(pm.response.json().report.success).to.eql(false); });"
             ]
           }
         }
       ]
     },
     {
-      "name": "Payable order status",
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "key": "X-User-Id",
-            "value": "{{user_id}}"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
-        "url": {
-          "raw": "{{base_url}}/orders/{{order_id}}",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "orders",
-            "{{order_id}}"
-          ]
-        }
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "Balance after payment",
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "key": "X-User-Id",
-            "value": "{{user_id}}"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
-        "url": {
-          "raw": "{{base_url}}/accounts/balance",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "accounts",
-            "balance"
-          ]
-        }
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "Create unaffordable order",
+      "name": "Submit README",
       "request": {
         "method": "POST",
-        "header": [
-          {
-            "key": "X-User-Id",
-            "value": "{{user_id}}"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
+        "header": [],
         "url": {
-          "raw": "{{base_url}}/orders",
+          "raw": "{{base_url}}/submissions",
           "host": [
             "{{base_url}}"
           ],
           "path": [
-            "orders"
+            "submissions"
           ]
         },
         "body": {
-          "mode": "raw",
-          "raw": "{\"amount\": 999999000000, \"description\": \"Unaffordable order\"}",
-          "options": {
-            "raw": {
-              "language": "json"
+          "mode": "formdata",
+          "formdata": [
+            {
+              "key": "student_id",
+              "value": "{{student_id}}",
+              "type": "text"
+            },
+            {
+              "key": "assignment_id",
+              "value": "{{assignment_id}}",
+              "type": "text"
+            },
+            {
+              "key": "file",
+              "type": "file",
+              "src": "tests/fixtures/README.txt"
             }
-          }
-        }
-      },
-      "event": [
-        {
-          "listen": "test",
-          "script": {
-            "type": "text/javascript",
-            "exec": [
-              "pm.test(\"HTTP status\", function () { pm.expect([202]).to.include(pm.response.code); });",
-              "pm.collectionVariables.set(\"failed_order_id\", pm.response.json().id);"
-            ]
-          }
-        }
-      ]
-    },
-    {
-      "name": "Unaffordable order status",
-      "request": {
-        "method": "GET",
-        "header": [
-          {
-            "key": "X-User-Id",
-            "value": "{{user_id}}"
-          },
-          {
-            "key": "Content-Type",
-            "value": "application/json"
-          }
-        ],
-        "url": {
-          "raw": "{{base_url}}/orders/{{failed_order_id}}",
-          "host": [
-            "{{base_url}}"
-          ],
-          "path": [
-            "orders",
-            "{{failed_order_id}}"
           ]
         }
       },
@@ -383,7 +413,37 @@
           "script": {
             "type": "text/javascript",
             "exec": [
-              "pm.test(\"HTTP status\", function () { pm.expect([200]).to.include(pm.response.code); });"
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(201); });",
+              "pm.test(\"Build result\", function () { pm.expect(pm.response.json().report.success).to.eql(false); });"
+            ]
+          }
+        }
+      ]
+    },
+    {
+      "name": "Assignment reports and summary",
+      "request": {
+        "method": "GET",
+        "header": [],
+        "url": {
+          "raw": "{{base_url}}/assignments/{{assignment_id}}/reports",
+          "host": [
+            "{{base_url}}"
+          ],
+          "path": [
+            "assignments",
+            "{{assignment_id}}",
+            "reports"
+          ]
+        }
+      },
+      "event": [
+        {
+          "listen": "test",
+          "script": {
+            "type": "text/javascript",
+            "exec": [
+              "pm.test(\"HTTP status\", function () { pm.response.to.have.status(200); });"
             ]
           }
         }
