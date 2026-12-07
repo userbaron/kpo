@@ -1,0 +1,11 @@
+# Use this workspace to collaborate
+workspace:
+  id: aa69912a-ba8d-4b2d-893a-0dc27afbcb35
+
+localResources:
+  collections:
+    - ../postman_collection.json
+
+cloudResources:
+  collections:
+    ../postman/collections/VyshMarket: dfd237b5-3acf-4764-8b46-d6f2f5d618c9
